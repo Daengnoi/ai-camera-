@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AI Camera for the Blind (Photo & Video)</title>
+    
+    <!-- Load AI Library -->
+    <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+    
+    <style>
+        body { 
+            margin: 0; background: #000; color: white; 
+            font-family: 'Sansom', sans-serif; text-align: center; 
+            overflow: hidden; 
+        }
+
+        /* หน้าจอเริ่มต้น */
+        #startOverlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: #0044cc; z-index: 9999; display: flex;
+            flex-direction: column; align-items: center; justify-content: center;
+        }
+
+        .big-btn-start {
+            width: 85%; height: 150px; font-size: 35px; font-weight: bold;
+            background: #ffff00; color: #000; border: none; border-radius: 20px;
+        }
+
+        /* แถบสถานะ */
+        #status {
+            font-size: 24px; height: 12vh; display: flex; align-items: center;
+            justify-content: center; background: #222; color: #00ff00; font-weight: bold;
+            padding: 0 10px; border-bottom: 2px solid #444;
+        }
+
+        video {
+            width: 100%; height: 50vh; object-fit: cover;
+            transform: scaleX(-1); background: #111;
+        }
+
+        /* ปุ่มควบคุม */
+        .controls {
+            height: 38vh; display: flex; flex-direction: column;
+            justify-content: space-evenly; align-items: center; padding: 10px;
+        }
+
+        .control-btn {
+            width: 90%; height: 80px; font-size: 28px; font-weight: bold;
+            border: none; border-radius: 40px; color: white; display: none;
+        }
+
+        #photoBtn { background: #28a745; } /* เขียว */
+        #videoBtn { background: #dc3545; } /* แดง */
+        #stopVideoBtn { background: #ffc107; color: black; } /* เหลือง */
+
+        .recording-blink { animation: blink 1s infinite; }
+        @keyframes blink { 50% { opacity: 0.5; } }
+    </style>
+</head>
+<body>
+
+    <div id="startOverlay" onclick="initApp()">
+        <button class="big-btn-start">แตะที่หน้าจอ<br>เพื่อเริ่มเปิดกล้อง</button>
+        <p style="margin-top:20px; font-size:20px;">กรุณาเปิดเสียงลำโพงด้วยค่ะ</p>
+    </div>
+
+    <div id="status">กำลังรอระบบ...</div>
+    <video id="video" autoplay muted playsinline></video>
+    <canvas id="canvas" style="display:none;"></canvas>
+    
+    <div class="controls">
+        <button id="photoBtn" class="control-btn" onclick="takePhoto()">📷 ถ่ายภาพนิ่ง</button>
+        <button id="videoBtn" class="control-btn" onclick="startRecording()">🎥 เริ่มบันทึกวีดีโอ</button>
+        <button id="stopVideoBtn" class="control-btn" onclick="stopRecording()">⏹ หยุดและบันทึกวีดีโอ</button>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const statusText = document.getElementById('status');
+        const photoBtn = document.getElementById('photoBtn');
+        const videoBtn = document.getElementById('videoBtn');
+        const stopVideoBtn = document.getElementById('stopVideoBtn');
+        const startOverlay = document.getElementById('startOverlay');
+        
+        let modelsLoaded = false;
+        let lastSpeak = 0;
+        let mediaRecorder;
+        let recordedChunks = [];
+        let isRecording = false;
+
+        // ระบบเสียงภาษาไทย
+        function speak(text) {
+            const now = Date.now();
+            if (now - lastSpeak < 2500) return;
+            lastSpeak = now;
+            const msg = new SpeechSynthesisUtterance(text);
+            msg.lang = 'th-TH';
+            window.speechSynthesis.speak(msg);
+        }
+
+        // เริ่มระบบ
+        async function initApp() {
+            startOverlay.style.display = 'none';
+            statusText.innerText = "กำลังโหลดระบบ AI...";
+            speak("กำลังเริ่มระบบ โปรดรอสักครู่ค่ะ");
+
+            try {
+                // โหลดโมเดล
+                const MODEL_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights';
+                await faceapi.loadTinyFaceDetectorModel(MODEL_URL);
+                modelsLoaded = true;
+
+                // เปิดกล้องและไมค์
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'user' }, 
+                    audio: true 
+                });
+                video.srcObject = stream;
+                
+                video.onloadedmetadata = () => {
+                    video.play();
+                    statusText.innerText = "พร้อมใช้งาน! สแกนใบหน้า...";
+                    speak("ระบบพร้อมแล้ว ส่องกล้องมาที่หน้าได้เลยค่ะ");
+                    startTracking();
+                };
+            } catch (e) {
+                statusText.innerText = "เข้าถึงกล้องไม่ได้";
+                speak("ไม่สามารถเปิดกล้องได้ โปรดอนุญาตสิทธิ์ในบราวเซอร์ค่ะ");
+            }
+        }
+
+        // AI ตรวจจับใบหน้า
+        async function startTracking() {
+            setInterval(async () => {
+                if (!modelsLoaded || video.paused || isRecording) return;
+
+                const detection = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions());
+
+                if (detection) {
+                    const centerX = detection.box.x + detection.box.width / 2;
+                    const videoWidth = video.videoWidth;
+
+                    if (centerX < videoWidth * 0.35) {
+                        statusText.innerText = "ขยับขวา";
+                        speak("ขยับขวา");
+                        hideControls();
+                    } else if (centerX > videoWidth * 0.65) {
+                        statusText.innerText = "ขยับซ้าย";
+                        speak("ขยับซ้าย");
+                        hideControls();
+                    } else {
+                        statusText.innerText = "ตรงกลางแล้ว ถ่ายได้!";
+                        speak("ตรงกลางแล้วค่ะ");
+                        showControls();
+                        if (navigator.vibrate) navigator.vibrate(100);
+                    }
+                } else {
+                    statusText.innerText = "หาใบหน้าไม่เจอ...";
+                    hideControls();
+                }
+            }, 700);
+        }
+
+        function showControls() {
+            if(!isRecording) {
+                photoBtn.style.display = "block";
+                videoBtn.style.display = "block";
+            }
+        }
+
+        function hideControls() {
+            if(!isRecording) {
+                photoBtn.style.display = "none";
+                videoBtn.style.display = "none";
+            }
+        }
+
+        // --- ฟังชั่นถ่ายภาพ ---
+        function takePhoto() {
+            if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+            speak("บันทึกภาพเรียบร้อยค่ะ");
+            const canvas = document.getElementById('canvas');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
+            ctx.drawImage(video, 0, 0);
+            
+            const link = document.createElement('a');
+            link.download = `AI_Photo_${Date.now()}.jpg`;
+            link.href = canvas.toDataURL('image/jpeg', 0.9);
+            link.click();
+        }
+
+        // --- ฟังชั่นบันทึกวีดีโอ ---
+        function startRecording() {
+            isRecording = true;
+            recordedChunks = [];
+            speak("เริ่มบันทึกวีดีโอ");
+            statusText.innerText = "● กำลังบันทึกวีดีโอ...";
+            statusText.classList.add('recording-blink');
+            
+            photoBtn.style.display = "none";
+            videoBtn.style.display = "none";
+            stopVideoBtn.style.display = "block";
+
+            const stream = video.srcObject;
+            mediaRecorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+
+            mediaRecorder.ondataavailable = (e) => {
+                if (e.data.size > 0) recordedChunks.push(e.data);
+            };
+
+            mediaRecorder.onstop = () => {
+                const blob = new Blob(recordedChunks, { type: 'video/webm' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.download = `AI_Video_${Date.now()}.webm`;
+                link.href = url;
+                link.click();
+                speak("บันทึกวีดีโอสำเร็จแล้วค่ะ");
+            };
+
+            mediaRecorder.start();
+        }
+
+        function stopRecording() {
+            mediaRecorder.stop();
+            isRecording = false;
+            statusText.classList.remove('recording-blink');
+            statusText.innerText = "บันทึกเรียบร้อย";
+            stopVideoBtn.style.display = "none";
+            speak("หยุดบันทึก");
+        }
+    </script>
+</body>
+</html>
